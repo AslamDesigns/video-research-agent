@@ -295,6 +295,28 @@ select:focus {
   display: block;
 }
 
+.thumb-wrap .preview-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
+  z-index: 1;
+}
+
+.thumb-wrap .preview-frame iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  pointer-events: none;
+}
+
+.video-card.previewing .preview-frame {
+  opacity: 1;
+}
+
 .select-box {
   position: absolute;
   top: 0.5rem;
@@ -303,6 +325,7 @@ select:focus {
   height: 1.25rem;
   accent-color: var(--accent);
   cursor: pointer;
+  z-index: 2;
 }
 
 .duration-pill {
@@ -315,6 +338,7 @@ select:focus {
   font-weight: 600;
   padding: 0.15rem 0.4rem;
   border-radius: 4px;
+  z-index: 2;
 }
 
 .library-badge {
@@ -327,6 +351,7 @@ select:focus {
   font-weight: 700;
   padding: 0.15rem 0.45rem;
   border-radius: 4px;
+  z-index: 2;
 }
 
 .video-body {

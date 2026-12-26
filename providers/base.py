@@ -31,6 +31,7 @@ class DiscoveryResult:
     published_at: str = ""
     thumbnail_url: str = ""
     description: str = ""
+    embeddable: bool = True
     already_in_library: bool = False
     existing_collections: list[str] = field(default_factory=list)
 

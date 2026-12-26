@@ -121,12 +121,13 @@ class YouTubeDiscoveryProvider(DiscoveryProvider):
             return []
 
         # Step 2: Hydrate metadata via videos.list in batches of 50.
+        # Including 'status' adds 0 extra quota cost and provides status.embeddable.
         details_by_id: dict[str, dict[str, Any]] = {}
         for i in range(0, len(video_ids), 50):
             batch = video_ids[i : i + 50]
             params = {
                 "key": self.api_key,
-                "part": "snippet,contentDetails,statistics",
+                "part": "snippet,contentDetails,statistics,status",
                 "id": ",".join(batch),
             }
             resp = self.session.get(YOUTUBE_VIDEOS_URL, params=params, timeout=self.timeout)
@@ -145,10 +146,12 @@ class YouTubeDiscoveryProvider(DiscoveryProvider):
             snippet = item.get("snippet", {})
             content_details = item.get("contentDetails", {})
             stats = item.get("statistics", {})
+            status_info = item.get("status", {})
 
             duration_secs = parse_iso8601_duration(content_details.get("duration", ""))
             raw_views = stats.get("viewCount")
             view_count = int(raw_views) if raw_views is not None and str(raw_views).isdigit() else None
+            embeddable = bool(status_info.get("embeddable", True))
 
             results.append(
                 DiscoveryResult(
@@ -164,6 +167,7 @@ class YouTubeDiscoveryProvider(DiscoveryProvider):
                     published_at=snippet.get("publishedAt", ""),
                     thumbnail_url=_pick_best_thumbnail(snippet.get("thumbnails", {})),
                     description=snippet.get("description", ""),
+                    embeddable=embeddable,
                 )
             )
 

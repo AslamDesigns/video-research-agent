@@ -8,7 +8,39 @@
     pollTimer: null,
     hideTimer: null,
     jobFinished: false,
+    previewTimer: null,
+    previewSessionId: 0,
+    activePreviewCard: null,
+    activePreviewHost: null,
+    activeYtPlayer: null,
+    blockedEmbedIds: new Set(),
   };
+
+  let ytApiPromise = null;
+  function loadYouTubeIframeApi() {
+    if (window.YT && typeof window.YT.Player === "function") {
+      return Promise.resolve(window.YT);
+    }
+    if (ytApiPromise) return ytApiPromise;
+
+    ytApiPromise = new Promise((resolve, reject) => {
+      const prevReady = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => {
+        if (typeof prevReady === "function") prevReady();
+        resolve(window.YT);
+      };
+
+      const script = document.createElement("script");
+      script.src = "https://www.youtube.com/iframe_api";
+      script.async = true;
+      script.onerror = () => {
+        ytApiPromise = null;
+        reject(new Error("Failed to load YouTube IFrame API"));
+      };
+      document.head.appendChild(script);
+    });
+    return ytApiPromise;
+  }
 
   const el = {
     pillApi: document.getElementById("pillApi"),
@@ -91,7 +123,108 @@
     el.downloadBtn.disabled = selected === 0 || !el.authorizedCheckbox.checked;
   }
 
+  function stopActivePreview() {
+    state.previewSessionId += 1;
+    if (state.previewTimer) {
+      clearTimeout(state.previewTimer);
+      state.previewTimer = null;
+    }
+    if (state.activePreviewCard) {
+      state.activePreviewCard.classList.remove("previewing");
+      state.activePreviewCard = null;
+    }
+    if (state.activeYtPlayer) {
+      try {
+        state.activeYtPlayer.stopVideo();
+      } catch (_) {}
+      try {
+        state.activeYtPlayer.destroy();
+      } catch (_) {}
+      state.activeYtPlayer = null;
+    }
+    if (state.activePreviewHost) {
+      state.activePreviewHost.remove();
+      state.activePreviewHost = null;
+    }
+  }
+
+  function schedulePreview(card, thumbWrap, videoId) {
+    if (state.blockedEmbedIds.has(videoId)) return;
+    stopActivePreview();
+    const sessionId = state.previewSessionId;
+
+    state.previewTimer = setTimeout(() => {
+      state.previewTimer = null;
+      if (state.previewSessionId !== sessionId) return;
+
+      loadYouTubeIframeApi()
+        .then((YT) => {
+          if (state.previewSessionId !== sessionId) return;
+
+          const host = document.createElement("div");
+          host.className = "preview-frame";
+          const mount = document.createElement("div");
+          host.appendChild(mount);
+          thumbWrap.appendChild(host);
+
+          state.activePreviewCard = card;
+          state.activePreviewHost = host;
+
+          const player = new YT.Player(mount, {
+            videoId,
+            playerVars: {
+              autoplay: 1,
+              mute: 1,
+              controls: 0,
+              rel: 0,
+              modestbranding: 1,
+              playsinline: 1,
+              iv_load_policy: 3,
+              disablekb: 1,
+            },
+            events: {
+              onReady: (ev) => {
+                if (state.previewSessionId !== sessionId) {
+                  try {
+                    ev.target.destroy();
+                  } catch (_) {}
+                  return;
+                }
+                try {
+                  ev.target.mute();
+                  ev.target.playVideo();
+                } catch (_) {}
+                card.classList.add("previewing");
+              },
+              onError: () => {
+                // Respect embedding restrictions / unavailable videos (codes 2, 5, 100, 101, 150).
+                state.blockedEmbedIds.add(videoId);
+                if (state.previewSessionId === sessionId) {
+                  stopActivePreview();
+                }
+              },
+            },
+          });
+
+          if (state.previewSessionId !== sessionId) {
+            try {
+              player.destroy();
+            } catch (_) {}
+            host.remove();
+            return;
+          }
+          state.activeYtPlayer = player;
+        })
+        .catch(() => {
+          if (state.previewSessionId === sessionId) {
+            stopActivePreview();
+          }
+        });
+    }, 500);
+  }
+
   function renderResults() {
+    stopActivePreview();
     el.resultsGrid.innerHTML = "";
     if (!state.results.length) {
       el.emptyState.classList.remove("hidden");
@@ -155,6 +288,16 @@
         toggle(checkbox.checked);
       });
       card.addEventListener("click", () => toggle());
+
+      if (item.provider === "youtube" && item.embeddable !== false) {
+        const thumbWrap = card.querySelector(".thumb-wrap");
+        card.addEventListener("mouseenter", () => schedulePreview(card, thumbWrap, item.video_id));
+        card.addEventListener("mouseleave", () => {
+          if (state.activePreviewCard === card || state.previewTimer) {
+            stopActivePreview();
+          }
+        });
+      }
 
       fragment.appendChild(card);
     }
