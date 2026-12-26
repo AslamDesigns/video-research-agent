@@ -99,6 +99,12 @@ def api_download():
     return jsonify(job), 202
 
 
+@app.get("/api/jobs")
+def api_jobs():
+    jobs = download_manager.list_jobs()
+    return jsonify({"count": len(jobs), "jobs": jobs})
+
+
 @app.get("/api/jobs/<job_id>")
 def api_job_status(job_id: str):
     job = download_manager.get_job(job_id)
@@ -107,9 +113,138 @@ def api_job_status(job_id: str):
     return jsonify(job)
 
 
+def _filter_results(
+    results: list[dict],
+    min_duration: int | None = None,
+    max_duration: int | None = None,
+    new_only: bool = False,
+) -> list[dict]:
+    out = []
+    for item in results:
+        dur = int(item.get("duration_seconds") or 0)
+        if min_duration is not None and dur < min_duration:
+            continue
+        if max_duration is not None and dur > max_duration:
+            continue
+        if new_only and item.get("already_in_library"):
+            continue
+        out.append(item)
+    return out
+
+
+@app.post("/api/search-and-download")
+def api_search_and_download():
+    """Automation endpoint: search, optionally filter, preview (dry_run) or start authorized batch download."""
+    payload = request.get_json(silent=True) or {}
+    query = str(payload.get("q") or payload.get("query") or "").strip()
+    if not query:
+        return jsonify({"error": "Field 'q' (or 'query') is required."}), 400
+
+    provider_name = str(payload.get("provider", "youtube")).strip()
+    collection_name = str(payload.get("collection_name") or query).strip()
+    authorized = bool(payload.get("authorized", False))
+    dry_run = bool(payload.get("dry_run", True))
+    new_only = bool(payload.get("new_only", False))
+
+    try:
+        max_results = max(1, min(int(payload.get("max_results", 10)), 100))
+    except (TypeError, ValueError):
+        max_results = 10
+    try:
+        target_count = max(1, min(int(payload.get("target_count", 5)), 100))
+    except (TypeError, ValueError):
+        target_count = 5
+
+    min_dur = payload.get("min_duration")
+    max_dur = payload.get("max_duration")
+    min_duration = int(min_dur) if min_dur is not None and str(min_dur) != "" else None
+    max_duration = int(max_dur) if max_dur is not None and str(max_dur) != "" else None
+
+    try:
+        provider = get_provider(provider_name)
+        results = provider.search(query, max_results=max_results)
+    except KeyError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except ProviderConfigError as exc:
+        return jsonify({"error": str(exc), "code": "PROVIDER_NOT_CONFIGURED"}), 400
+    except ProviderError as exc:
+        return jsonify({"error": str(exc), "code": "PROVIDER_ERROR"}), 502
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    annotated = store.annotate_results([r.to_dict() for r in results])
+    filtered = _filter_results(annotated, min_duration=min_duration, max_duration=max_duration, new_only=new_only)
+    selected = filtered[:target_count]
+
+    if dry_run:
+        return jsonify(
+            {
+                "mode": "dry_run",
+                "query": query,
+                "provider": provider.name,
+                "collection_name": collection_name,
+                "total_found": len(annotated),
+                "total_after_filter": len(filtered),
+                "selected_count": len(selected),
+                "selected": selected,
+            }
+        )
+
+    try:
+        job = download_manager.start_job(
+            videos=selected,
+            collection_name=collection_name,
+            query=query,
+            authorized=authorized,
+        )
+    except PermissionError as exc:
+        return jsonify({"error": str(exc), "code": "AUTHORIZATION_REQUIRED", "selected_count": len(selected)}), 403
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    return jsonify(
+        {
+            "mode": "download_started",
+            "total_found": len(annotated),
+            "total_after_filter": len(filtered),
+            "selected_count": len(selected),
+            "job": job,
+        }
+    ), 202
+
+
 @app.get("/api/library")
 def api_library():
     return jsonify(store.summary())
+
+
+@app.get("/api/library/assets/<video_id>")
+def api_library_asset(video_id: str):
+    import json
+    from pathlib import Path
+
+    entry = store.get_asset_entry(video_id)
+    if not entry:
+        return jsonify({"error": f"Asset '{video_id}' not found."}), 404
+    meta_path = Path(entry.get("metadata_file", ""))
+    if meta_path.is_file():
+        with meta_path.open("r", encoding="utf-8") as fh:
+            return jsonify(json.load(fh))
+    return jsonify(entry)
+
+
+@app.get("/api/library/collections/<slug>")
+def api_library_collection(slug: str):
+    import json
+    from pathlib import Path
+
+    summary = store.summary()
+    col = next((c for c in summary["collections"] if c["slug"] == slug), None)
+    if not col:
+        return jsonify({"error": f"Collection '{slug}' not found."}), 404
+    asset_map = {a["video_id"]: a for a in summary["assets"]}
+    resolved = [asset_map[vid] for vid in col.get("video_ids", []) if vid in asset_map]
+    return jsonify({**col, "assets": resolved})
 
 
 @app.get("/api/analysis/capabilities")

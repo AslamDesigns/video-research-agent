@@ -68,6 +68,13 @@ class DownloadManager:
                 "items": [dict(i) for i in job["items"]],
             }
 
+    def list_jobs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [
+                {**job, "items": [dict(i) for i in job["items"]]}
+                for job in reversed(list(self._jobs.values()))
+            ]
+
     def start_job(
         self,
         videos: list[dict[str, Any]],
