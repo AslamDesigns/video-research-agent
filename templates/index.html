@@ -92,7 +92,10 @@
           <h2>Download &amp; Library Job</h2>
           <p class="muted" id="progressSummary">Preparing…</p>
         </div>
-        <span class="badge" id="jobStateBadge">idle</span>
+        <div class="progress-actions">
+          <span class="badge" id="jobStateBadge">idle</span>
+          <button type="button" class="btn btn-ghost btn-close" id="closeProgressBtn" title="Close">✕</button>
+        </div>
       </div>
       <div class="progress-track">
         <div class="progress-fill" id="overallProgressFill" style="width: 0%"></div>

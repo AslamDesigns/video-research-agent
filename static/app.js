@@ -6,6 +6,8 @@
     selectedIds: new Set(),
     activeJobId: null,
     pollTimer: null,
+    hideTimer: null,
+    jobFinished: false,
   };
 
   const el = {
@@ -31,6 +33,7 @@
     progressPanel: document.getElementById("progressPanel"),
     progressSummary: document.getElementById("progressSummary"),
     jobStateBadge: document.getElementById("jobStateBadge"),
+    closeProgressBtn: document.getElementById("closeProgressBtn"),
     overallProgressFill: document.getElementById("overallProgressFill"),
     progressItems: document.getElementById("progressItems"),
     resultsGrid: document.getElementById("resultsGrid"),
@@ -38,6 +41,14 @@
     collectionsList: document.getElementById("collectionsList"),
     refreshLibraryBtn: document.getElementById("refreshLibraryBtn"),
   };
+
+  function hideProgressPanel() {
+    if (state.hideTimer) {
+      clearTimeout(state.hideTimer);
+      state.hideTimer = null;
+    }
+    el.progressPanel.classList.add("hidden");
+  }
 
   function showBanner(msg, type = "info") {
     el.searchBanner.textContent = msg;
@@ -221,6 +232,9 @@
     if (!query) return;
 
     hideBanner();
+    if (state.jobFinished) {
+      hideProgressPanel();
+    }
     el.searchBtn.disabled = true;
     el.searchBtn.textContent = "Searching…";
 
@@ -288,6 +302,7 @@
   el.targetCountInput.addEventListener("change", updateSummaryAndButtons);
   el.authorizedCheckbox.addEventListener("change", updateSummaryAndButtons);
   el.refreshLibraryBtn.addEventListener("click", fetchLibrary);
+  el.closeProgressBtn.addEventListener("click", hideProgressPanel);
 
   function renderJob(job) {
     el.progressPanel.classList.remove("hidden");
@@ -327,8 +342,20 @@
       if (job.status === "completed" || job.status === "failed") {
         clearInterval(state.pollTimer);
         state.pollTimer = null;
+        state.jobFinished = true;
         fetchLibrary();
         fetchStatus();
+
+        if (job.status === "completed" && !job.failed) {
+          showBanner(
+            `Download complete: ${job.downloaded} downloaded, ${job.linked} linked (no duplicate), 0 failed.`,
+            "info"
+          );
+          if (state.hideTimer) clearTimeout(state.hideTimer);
+          state.hideTimer = setTimeout(() => {
+            hideProgressPanel();
+          }, 2500);
+        }
       }
     } catch (err) {
       console.error("Polling error", err);
@@ -365,6 +392,11 @@
       }
 
       state.activeJobId = data.job_id;
+      state.jobFinished = false;
+      if (state.hideTimer) {
+        clearTimeout(state.hideTimer);
+        state.hideTimer = null;
+      }
       if (state.pollTimer) clearInterval(state.pollTimer);
       await pollJob(data.job_id);
       state.pollTimer = setInterval(() => pollJob(data.job_id), 600);
