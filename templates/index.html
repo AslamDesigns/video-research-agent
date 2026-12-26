@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Video Research Agent</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Video Research Agent</h1>
+      <p class="subtitle">Discover, review, authorize, and organize video assets locally</p>
+    </div>
+    <div class="status-pills" id="statusPills">
+      <span class="pill" id="pillApi">API: checking…</span>
+      <span class="pill" id="pillFfmpeg">FFmpeg: checking…</span>
+      <span class="pill" id="pillLibrary">Library: 0 assets</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="card search-card">
+      <form id="searchForm" class="search-form">
+        <div class="field field-grow">
+          <label for="queryInput">Search keyword</label>
+          <input
+            id="queryInput"
+            type="text"
+            placeholder="e.g. BMW M5 edits"
+            autocomplete="off"
+            required
+          />
+        </div>
+
+        <div class="field field-sm">
+          <label for="providerSelect">Provider</label>
+          <select id="providerSelect">
+            <option value="youtube">YouTube Data API v3</option>
+          </select>
+        </div>
+
+        <div class="field field-xs">
+          <label for="maxResultsInput">Max results</label>
+          <input id="maxResultsInput" type="number" min="1" max="100" value="100" />
+        </div>
+
+        <div class="field field-xs">
+          <label for="targetCountInput">Target count</label>
+          <input id="targetCountInput" type="number" min="1" max="100" value="{{ default_target }}" />
+        </div>
+
+        <button type="submit" class="btn btn-primary" id="searchBtn">Search</button>
+      </form>
+
+      <div id="searchBanner" class="banner hidden" role="alert"></div>
+    </section>
+
+    <section id="controlsBar" class="card controls-bar hidden">
+      <div class="controls-top">
+        <div class="selection-summary">
+          <strong id="summaryCounts">0 results</strong>
+          <span class="muted" id="summaryDetail"></span>
+        </div>
+        <div class="quick-actions">
+          <button type="button" class="btn btn-ghost" id="selectTargetBtn">Select up to Target</button>
+          <button type="button" class="btn btn-ghost" id="selectNewBtn">Select New Only</button>
+          <button type="button" class="btn btn-ghost" id="clearSelectionBtn">Clear</button>
+        </div>
+      </div>
+
+      <div class="controls-bottom">
+        <div class="collection-field">
+          <label for="collectionInput">Collection name</label>
+          <input id="collectionInput" type="text" placeholder="Auto-generated from keyword" />
+        </div>
+
+        <label class="auth-check">
+          <input type="checkbox" id="authorizedCheckbox" />
+          <span>I confirm that I own or have permission to download the selected videos.</span>
+        </label>
+
+        <button type="button" class="btn btn-accent" id="downloadBtn" disabled>
+          Download / Add Selected
+        </button>
+      </div>
+    </section>
+
+    <section id="progressPanel" class="card progress-panel hidden">
+      <div class="progress-header">
+        <div>
+          <h2>Download &amp; Library Job</h2>
+          <p class="muted" id="progressSummary">Preparing…</p>
+        </div>
+        <span class="badge" id="jobStateBadge">idle</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="overallProgressFill" style="width: 0%"></div>
+      </div>
+      <div id="progressItems" class="progress-items"></div>
+    </section>
+
+    <section id="resultsSection" class="results-section">
+      <div id="resultsGrid" class="results-grid"></div>
+      <div id="emptyState" class="card empty-state">
+        <p>Enter a keyword above to discover up to 100 videos, review thumbnails and metadata, and authorize downloads.</p>
+      </div>
+    </section>
+
+    <section class="card library-section">
+      <div class="library-header">
+        <div>
+          <h2>Local Library &amp; Collections</h2>
+          <p class="muted">Each video is downloaded once physically under <code>library/assets/&lt;video_id&gt;/</code> and referenced by collections.</p>
+        </div>
+        <button type="button" class="btn btn-ghost" id="refreshLibraryBtn">Refresh</button>
+      </div>
+      <div id="collectionsList" class="collections-list"></div>
+    </section>
+  </main>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
