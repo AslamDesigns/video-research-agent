@@ -8,6 +8,7 @@ Examples:
   python ra_cli.py jobs
   python ra_cli.py library --collection porsche-gt3-rs-edits
   python ra_cli.py asset P7PcOMHXemc
+  python ra_cli.py ingest "https://www.instagram.com/reel/EXAMPLE/" --collection ig-reels --authorized --direct
 """
 
 from __future__ import annotations
@@ -41,6 +42,69 @@ def _req(base: str, method: str, path: str, body: dict[str, Any] | None = None) 
         except json.JSONDecodeError:
             payload = {"error": raw}
         return exc.code, payload
+
+
+def _ingest_direct(urls: list[str], collection: str, authorized: bool, dry_run: bool) -> tuple[int, dict[str, Any]]:
+    """Ingest URLs directly into the local library without needing the Flask server running."""
+    from downloader import DownloadManager, extract_url_metadata
+    from storage import default_store
+
+    if not dry_run and not authorized:
+        return 403, {
+            "error": "Authorization confirmation is required before downloading.",
+            "code": "AUTHORIZATION_REQUIRED",
+        }
+
+    store = default_store()
+    videos: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    for u in urls:
+        try:
+            videos.append(extract_url_metadata(u))
+        except Exception as exc:
+            errors.append({"url": u, "error": str(exc)})
+
+    annotated = store.annotate_results(videos)
+    if dry_run or not annotated:
+        return (200 if dry_run else 400), {
+            "mode": "dry_run" if dry_run else "failed",
+            "extracted_count": len(annotated),
+            "error_count": len(errors),
+            "videos": annotated,
+            "errors": errors,
+        }
+
+    default_col = (collection or "").strip() or f"{annotated[0].get('provider', 'url')}-refs"
+    dm = DownloadManager(store)
+    job = dm.start_job(
+        videos=annotated,
+        collection_name=default_col,
+        query=", ".join(urls),
+        authorized=authorized,
+    )
+    while True:
+        current = dm.get_job(job["job_id"])
+        if not current or current.get("status") == "completed":
+            job = current or job
+            break
+        time.sleep(0.5)
+
+    # Attach resolved local file paths for immediate agent/CLI consumption.
+    assets: list[dict[str, Any]] = []
+    for item in job.get("items", []):
+        entry = store.get_asset_entry(item["video_id"])
+        if entry:
+            assets.append(entry)
+
+    return 200, {
+        "mode": "direct_completed",
+        "collection_name": default_col,
+        "extracted_count": len(annotated),
+        "error_count": len(errors),
+        "errors": errors,
+        "job": job,
+        "assets": assets,
+    }
 
 
 def _wait_job(base: str, job_id: str, poll: float = 1.5) -> dict[str, Any]:
@@ -94,6 +158,14 @@ def main() -> int:
     pa = sub.add_parser("asset", help="Inspect canonical metadata.json for one video_id")
     pa.add_argument("video_id")
 
+    pi = sub.add_parser("ingest", help="Download or preview direct URLs (Instagram Reels, TikTok, YouTube, etc.)")
+    pi.add_argument("urls", nargs="+", help="One or more video URLs")
+    pi.add_argument("--collection", default="", help="Collection name (default: <provider>-refs)")
+    pi.add_argument("--authorized", action="store_true", help="Confirm ownership/permission to download")
+    pi.add_argument("--dry-run", action="store_true", help="Extract metadata only without downloading")
+    pi.add_argument("--direct", action="store_true", help="Run locally into library/ without requiring Flask server")
+    pi.add_argument("--wait", action="store_true", help="Poll job until completed (when using Flask server)")
+
     args = p.parse_args()
 
     if args.cmd == "status":
@@ -125,6 +197,23 @@ def main() -> int:
         code, data = _req(args.base, "GET", path)
     elif args.cmd == "asset":
         code, data = _req(args.base, "GET", f"/api/library/assets/{args.video_id}")
+    elif args.cmd == "ingest":
+        if args.direct:
+            code, data = _ingest_direct(args.urls, args.collection, args.authorized, args.dry_run)
+        else:
+            body = {
+                "urls": args.urls,
+                "collection_name": args.collection,
+                "authorized": args.authorized,
+                "dry_run": args.dry_run,
+            }
+            try:
+                code, data = _req(args.base, "POST", "/api/ingest-url", body)
+                if args.wait and code == 202 and "job" in data:
+                    data["job"] = _wait_job(args.base, data["job"]["job_id"])
+            except (urllib.error.URLError, ConnectionRefusedError, OSError):
+                print("[ra_cli] Flask server unreachable; falling back to --direct mode.", file=sys.stderr)
+                code, data = _ingest_direct(args.urls, args.collection, args.authorized, args.dry_run)
     else:
         return 2
 

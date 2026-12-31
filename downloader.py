@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import requests
 import yt_dlp
 
-from config import FFMPEG_BIN
+from config import FFMPEG_BIN, YTDLP_COOKIES_FILE, YTDLP_COOKIES_FROM_BROWSER
 from media_probe import probe_video
 from storage import LibraryStore, utc_now_iso
 
@@ -35,6 +37,113 @@ def _format_eta(seconds: int | float | None) -> str:
     secs = int(seconds)
     mins, rem = divmod(secs, 60)
     return f"{mins}:{rem:02d}"
+
+
+def _format_duration(seconds: int | float | None) -> str:
+    if not seconds or seconds < 0:
+        return "0:00"
+    total = int(round(seconds))
+    hours, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}:{mins:02d}:{secs:02d}"
+    return f"{mins}:{secs:02d}"
+
+
+def _apply_cookie_opts(ydl_opts: dict[str, Any]) -> dict[str, Any]:
+    """Attach optional yt-dlp cookie settings from .env for Instagram/login-gated links."""
+    if YTDLP_COOKIES_FILE:
+        cookie_path = Path(YTDLP_COOKIES_FILE)
+        if cookie_path.is_file():
+            ydl_opts["cookiefile"] = str(cookie_path)
+    elif YTDLP_COOKIES_FROM_BROWSER:
+        ydl_opts["cookiesfrombrowser"] = (YTDLP_COOKIES_FROM_BROWSER,)
+    return ydl_opts
+
+
+def _normalize_platform_and_id(extractor_key: str, raw_id: str) -> tuple[str, str]:
+    """Return (provider_name, collision_safe_video_id)."""
+    ext = (extractor_key or "url").lower()
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(raw_id or "").strip()).strip("_")
+    if not safe_id:
+        safe_id = uuid.uuid4().hex[:12]
+
+    if "youtube" in ext:
+        return "youtube", safe_id
+    if "instagram" in ext:
+        return "instagram", f"ig_{safe_id}"
+    if "tiktok" in ext:
+        return "tiktok", f"tt_{safe_id}"
+    if "twitter" in ext or ext == "x":
+        return "twitter", f"tw_{safe_id}"
+    prefix = re.sub(r"[^a-z0-9]+", "", ext)[:8] or "url"
+    return ext, f"{prefix}_{safe_id}"
+
+
+def _normalize_upload_date(info: dict[str, Any]) -> str:
+    ts = info.get("timestamp")
+    if ts:
+        try:
+            return datetime.fromtimestamp(float(ts), tz=timezone.utc).isoformat()
+        except (TypeError, ValueError, OSError):
+            pass
+    ud = str(info.get("upload_date") or "").strip()
+    if len(ud) == 8 and ud.isdigit():
+        return f"{ud[0:4]}-{ud[4:6]}-{ud[6:8]}T00:00:00+00:00"
+    return ""
+
+
+def extract_url_metadata(url: str) -> dict[str, Any]:
+    """Extract normalized video metadata from any yt-dlp-supported URL (Instagram, YouTube, etc.)."""
+    clean_url = (url or "").strip()
+    if not clean_url:
+        raise ValueError("URL is required.")
+
+    ydl_opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "skip_download": True,
+    }
+    _apply_cookie_opts(ydl_opts)
+
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(clean_url, download=False)
+
+    if not isinstance(info, dict):
+        raise ValueError(f"Could not extract video metadata from URL: {clean_url}")
+
+    # If a multi-item post/carousel is returned, take the first playable entry.
+    if info.get("_type") == "playlist" and info.get("entries"):
+        first = next((e for e in info["entries"] if isinstance(e, dict)), None)
+        if not first:
+            raise ValueError(f"No playable media found at URL: {clean_url}")
+        info = first
+
+    provider, video_id = _normalize_platform_and_id(
+        str(info.get("extractor_key") or info.get("extractor") or "url"),
+        str(info.get("id") or ""),
+    )
+    dur_seconds = int(round(float(info.get("duration") or 0)))
+    title = str(info.get("title") or "").strip()
+    if not title:
+        desc = str(info.get("description") or "").strip().splitlines()
+        title = desc[0][:120] if desc else video_id
+
+    return {
+        "video_id": video_id,
+        "provider": provider,
+        "url": str(info.get("webpage_url") or clean_url),
+        "title": title,
+        "channel": str(info.get("uploader") or info.get("channel") or info.get("creator") or ""),
+        "channel_id": str(info.get("uploader_id") or info.get("channel_id") or ""),
+        "published_at": _normalize_upload_date(info),
+        "duration_seconds": dur_seconds,
+        "duration_formatted": _format_duration(dur_seconds),
+        "view_count": info.get("view_count"),
+        "description": str(info.get("description") or "")[:2000],
+        "thumbnail_url": str(info.get("thumbnail") or ""),
+    }
 
 
 def _download_thumbnail(url: str, dest: Path) -> Path | None:
@@ -219,6 +328,7 @@ class DownloadManager:
             }
             if ydl_opts["ffmpeg_location"] is None:
                 ydl_opts.pop("ffmpeg_location")
+            _apply_cookie_opts(ydl_opts)
 
             try:
                 self._update_item(job_id, idx, status="downloading", percent=1.0)

@@ -6,7 +6,7 @@ from flask import Flask, jsonify, render_template, request
 
 from analysis import AnalysisPipeline
 from config import DEFAULT_TARGET_COUNT, FFMPEG_BIN, FFPROBE_BIN, HOST, MAX_SEARCH_RESULTS, PORT
-from downloader import DownloadManager
+from downloader import DownloadManager, extract_url_metadata
 from media_probe import is_binary_available
 from providers import ProviderConfigError, ProviderError, get_provider, list_providers
 from storage import default_store
@@ -208,6 +208,80 @@ def api_search_and_download():
             "total_found": len(annotated),
             "total_after_filter": len(filtered),
             "selected_count": len(selected),
+            "job": job,
+        }
+    ), 202
+
+
+@app.post("/api/ingest-url")
+def api_ingest_url():
+    """Direct URL ingest for Instagram Reels, TikTok, X, YouTube, or any yt-dlp-supported link."""
+    payload = request.get_json(silent=True) or {}
+    raw_urls = payload.get("urls")
+    if raw_urls is None:
+        single = str(payload.get("url") or "").strip()
+        raw_urls = [single] if single else []
+    if not isinstance(raw_urls, list):
+        return jsonify({"error": "'urls' must be a list of URL strings."}), 400
+
+    urls = [str(u).strip() for u in raw_urls if str(u).strip()]
+    if not urls:
+        return jsonify({"error": "Provide 'url' or a non-empty 'urls' list."}), 400
+
+    authorized = bool(payload.get("authorized", False))
+    dry_run = bool(payload.get("dry_run", False))
+    collection_name = str(payload.get("collection_name") or "").strip()
+
+    if not dry_run and not authorized:
+        return jsonify(
+            {
+                "error": "Authorization confirmation is required before downloading.",
+                "code": "AUTHORIZATION_REQUIRED",
+            }
+        ), 403
+
+    videos: list[dict] = []
+    errors: list[dict] = []
+    for u in urls:
+        try:
+            videos.append(extract_url_metadata(u))
+        except Exception as exc:
+            errors.append({"url": u, "error": str(exc)})
+
+    annotated = store.annotate_results(videos)
+    if dry_run or not annotated:
+        status_code = 200 if dry_run else 400
+        return jsonify(
+            {
+                "mode": "dry_run" if dry_run else "failed",
+                "extracted_count": len(annotated),
+                "error_count": len(errors),
+                "videos": annotated,
+                "errors": errors,
+            }
+        ), status_code
+
+    default_col = collection_name or f"{annotated[0].get('provider', 'url')}-refs"
+    try:
+        job = download_manager.start_job(
+            videos=annotated,
+            collection_name=default_col,
+            query=", ".join(urls),
+            authorized=authorized,
+        )
+    except PermissionError as exc:
+        return jsonify({"error": str(exc), "code": "AUTHORIZATION_REQUIRED"}), 403
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    return jsonify(
+        {
+            "mode": "download_started",
+            "collection_name": default_col,
+            "extracted_count": len(annotated),
+            "error_count": len(errors),
+            "errors": errors,
+            "videos": annotated,
             "job": job,
         }
     ), 202
